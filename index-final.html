@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>prom — Guestbook (Final)</title>
+  <style>
+    :root{ --blue-900:#002B66; --blue-800:#004C99; --blue-600:#007ACC; --blue-400:#33A1FF; --blue-200:#B6E0FF; --text:#fff; --ring:rgba(51,161,255,.5) }
+    *{box-sizing:border-box}
+    body{ margin:0; background:linear-gradient(90deg,var(--blue-900),var(--blue-800),var(--blue-600),var(--blue-400),var(--blue-200)); color:var(--text); font-family:ui-sans-serif,system-ui,-apple-system,"Noto Sans KR",Segoe UI,Roboto,Helvetica,Arial }
+    .wrap{ max-width:740px; margin:0 auto; padding:20px }
+    header{ text-align:center; padding:16px 0; font-weight:900; font-size:24px }
+    .card{ background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.18); border-radius:12px; padding:16px }
+    label{ display:block; font-weight:600; margin:12px 0 6px }
+    input,textarea{ width:100%; padding:12px 14px; border-radius:10px; border:1px solid rgba(255,255,255,.25); background:rgba(0,0,0,.25); color:#fff }
+    input:focus,textarea:focus{ outline:2px solid var(--ring) }
+    .row{ display:grid; gap:10px; grid-template-columns:1fr 1fr }
+    @media (max-width:640px){ .row{ grid-template-columns:1fr } }
+    .btn{ display:inline-flex; align-items:center; gap:8px; padding:10px 14px; border-radius:10px; border:1px solid rgba(255,255,255,.25); background:#E7F3FF; color:#013; font-weight:800; cursor:pointer }
+    .btn.secondary{ background:transparent; color:#fff }
+    .entry{ border:1px solid rgba(255,255,255,.18); border-radius:12px; padding:12px; margin:10px 0; background:rgba(0,0,0,.22) }
+    .meta{ display:flex; gap:8px; flex-wrap:wrap; color:#d9ecff; font-size:14px }
+    .name{ font-weight:800 }
+    .msg{ margin-top:8px; white-space:pre-wrap }
+    #debug{ position:sticky; top:0; background:#c62828; color:#fff; padding:8px 12px; font-size:14px; display:none; z-index:9999 }
+    #toast{ position:fixed; left:50%; transform:translateX(-50%); bottom:16px; background:rgba(0,0,0,.75); color:#fff; padding:10px 14px; border-radius:10px; display:none }
+    small.hint{opacity:.8}
+  </style>
+</head>
+<body>
+  <div id="debug"></div>
+  <header>prom</header>
+  <main class="wrap">
+    <section class="card">
+      <h1 style="margin:0 0 8px;font-size:18px">방명록</h1>
+      <form id="form">
+        <div class="row">
+          <div>
+            <label for="name">이름</label>
+            <input id="name" required maxlength="40" placeholder="이름" />
+          </div>
+          <div>
+            <label for="pw">비밀번호 <span class="hint" style="opacity:.8">(삭제/수정 해시 저장)</span></label>
+            <input id="pw" type="password" required minlength="4" maxlength="32" placeholder="4~32자" />
+          </div>
+        </div>
+        <label for="msg">메시지</label>
+        <textarea id="msg" rows="4" required maxlength="400" placeholder="답글 기능은 추후 추가 버전에서 활성화됩니다."></textarea>
+        <div style="margin-top:10px;display:flex;gap:8px">
+          <button class="btn" type="submit">등록</button>
+          <button class="btn secondary" type="reset">초기화</button>
+        </div>
+        <small class="hint">빌드: 2025-08-15 · firebase/compat + URL 자동등록 지원</small>
+      </form>
+    </section>
+
+    <section id="list" aria-live="polite"></section>
+  </main>
+  <div id="toast"></div>
+
+  <!-- Firebase compat SDKs -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-analytics-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script>
+    const showErr = (msg) => { const d=document.getElementById('debug'); d.style.display='block'; d.textContent = '오류 · ' + msg; console.error(msg); };
+    const toast = (t) => { const el=document.getElementById('toast'); el.textContent=t; el.style.display='block'; setTimeout(()=> el.style.display='none', 1800); };
+
+    // User's Firebase config
+    const firebaseConfig = {
+      apiKey: "AIzaSyA3oYYgUGoCReb9TBr6nH7UyqFMWxQIys0",
+      authDomain: "prom-42546.firebaseapp.com",
+      projectId: "prom-42546",
+      storageBucket: "prom-42546.firebasestorage.app",
+      messagingSenderId: "905002681264",
+      appId: "1:905002681264:web:95f7a880aa9a61dc1a8c75",
+      measurementId: "G-E2WT3QV4KS"
+    };
+    try{ firebase.initializeApp(firebaseConfig); try{ firebase.analytics(); }catch(_){} }catch(e){ showErr('Firebase 초기화 실패: '+e.message); }
+    const db = firebase.firestore();
+
+    const $ = (s)=>document.querySelector(s);
+    const esc = (s)=> s.replace(/[&<>\"']/g, m=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',\"'\":'&#39;' }[m]));
+    const linkify = (t)=> t.replace(/https?:\\/\\/[^\\s]+/g, u=>`<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+    const sha256 = async (text)=>{ const enc=new TextEncoder().encode(text); const buf=await crypto.subtle.digest('SHA-256',enc); return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join(''); };
+    const nowKST = ()=>{ try{ return new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'medium',timeStyle:'short'}).format(new Date()); }catch{ return new Date().toLocaleString('ko-KR'); } };
+
+    const listEl = $('#list');
+
+    // Subscribe entries
+    try {
+      db.collection('entries').orderBy('createdAt','desc')
+        .onSnapshot(
+          (snap)=>{
+            listEl.innerHTML='';
+            snap.forEach(doc=>{
+              const d=doc.data();
+              const item=document.createElement('article');
+              item.className='entry';
+              item.innerHTML = \`<div class="meta"><span class="name">\${esc(d.name||'')}</span> · <time>\${esc(d.updatedAt||d.createdAtText||'')}</time></div>
+                                <div class="msg">\${linkify(esc(d.msg||''))}</div>\`;
+              listEl.appendChild(item);
+            });
+            if (snap.empty) { const p=document.createElement('p'); p.textContent='아직 글이 없습니다.'; listEl.appendChild(p); }
+          },
+          (err)=> showErr('실시간 구독 실패: ' + err.message)
+        );
+    } catch (e) {
+      showErr('구독 초기화 실패: ' + e.message);
+    }
+
+    // Form submit
+    $('#form').addEventListener('submit', async (e)=>{
+      e.preventDefault();
+      const name=$('#name').value.trim();
+      const msg=$('#msg').value.trim();
+      const pw=$('#pw').value;
+      if(!name||!msg||!pw) return alert('모든 필드를 입력하세요');
+      try{
+        await db.collection('entries').add({
+          name, msg, pwHash: await sha256(pw),
+          createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+          createdAtText: nowKST(), updatedAt: null
+        });
+        e.target.reset(); toast('등록 완료');
+      }catch(err){ showErr('쓰기 실패: '+err.message); }
+    });
+
+    // URL query auto-submit (?name=...&pw=...&msg=...)
+    (async function(){
+      try{
+        const sp = new URLSearchParams(location.search);
+        const qn = sp.get('name'), qp = sp.get('pw'), qm = sp.get('msg');
+        const doneKey = 'prom.urlsubmit.done.v2';
+        if(qn && qp && qm && !sessionStorage.getItem(doneKey)){
+          await db.collection('entries').add({
+            name: qn, msg: qm, pwHash: await sha256(qp),
+            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+            createdAtText: nowKST(), updatedAt: null
+          });
+          sessionStorage.setItem(doneKey,'1');
+          history.replaceState({}, '', location.pathname);
+          toast('URL로 등록 완료');
+        }
+      }catch(err){
+        showErr('URL 등록 실패: ' + err.message);
+      }
+    })();
+  </script>
+</body>
+</html>
